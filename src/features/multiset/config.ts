@@ -1,10 +1,10 @@
-import type { MapType } from "./interfaces";
+import type { MapType } from "./types";
 
 // Enter your credentials here
-export const CLIENT_ID = "YOUR_CLIENT_ID";
-export const CLIENT_SECRET = "YOUR_CLIENT_SECRET";
+export const CLIENT_ID = "";
+export const CLIENT_SECRET = "";
 export const CURRENT_MAP_TYPE: MapType = "map";
-export const CODE = "MapCode/MapsetCode";
+export const CODE = "";
 
 // API endpoints (do not modify)
 export const SDK_AUTH_URL = "https://api.multiset.ai/v1/m2m/token";
