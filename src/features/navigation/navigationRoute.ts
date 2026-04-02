@@ -15,6 +15,7 @@ const DESTINATION_RING_RADIUS = 0.22;
 const DESTINATION_MARKER_HEIGHT = 0.9;
 const NAVIGATION_REROUTE_THRESHOLD = 0.75;
 const ROUTE_REDRAW_THRESHOLD = 0.35;
+const FOLLOW_SEGMENT_MIN_LENGTH = 0.04;
 
 export interface RouteVisualizationSettings {
   breadcrumbStep: number;
@@ -64,14 +65,94 @@ function getLateralPoint(
   return points[index].clone().add(lateral.normalize().multiplyScalar(offset));
 }
 
+function createFollowSegment(radius: number) {
+  const group = new THREE.Group();
+  const coreGeometry = new THREE.CylinderGeometry(radius, radius, 1, 12, 1, true);
+  const glowGeometry = new THREE.CylinderGeometry(
+    radius * 1.7,
+    radius * 1.7,
+    1,
+    12,
+    1,
+    true
+  );
+
+  const core = new THREE.Mesh(
+    coreGeometry,
+    new THREE.MeshStandardMaterial({
+      color: 0x9dfff4,
+      emissive: 0x58f9ff,
+      emissiveIntensity: 0.82,
+      transparent: true,
+      opacity: 0.9,
+      roughness: 0.14,
+      metalness: 0.12,
+      depthWrite: false,
+    })
+  );
+  core.renderOrder = 1001;
+  group.add(core);
+
+  const glow = new THREE.Mesh(
+    glowGeometry,
+    new THREE.MeshStandardMaterial({
+      color: 0xd6ffff,
+      emissive: 0x72fbff,
+      emissiveIntensity: 0.6,
+      transparent: true,
+      opacity: 0.2,
+      roughness: 0.08,
+      metalness: 0.08,
+      depthWrite: false,
+    })
+  );
+  glow.renderOrder = 1000;
+  group.add(glow);
+
+  group.userData.routeAnimation = "pulse";
+  group.userData.baseScale = 1;
+  return group;
+}
+
+export function updateNavigationFollowSegment(
+  pathGroup: THREE.Group,
+  followPoint: THREE.Vector3
+) {
+  const followAnchor = pathGroup.userData.followAnchor as THREE.Vector3 | undefined;
+  const followSegment = pathGroup.userData.followSegment as THREE.Group | undefined;
+
+  if (!followAnchor || !followSegment) {
+    return;
+  }
+
+  const direction = followAnchor.clone().sub(followPoint);
+  const distance = direction.length();
+
+  if (distance < FOLLOW_SEGMENT_MIN_LENGTH) {
+    followSegment.visible = false;
+    return;
+  }
+
+  const midpoint = followPoint.clone().add(followAnchor).multiplyScalar(0.5);
+  followSegment.visible = true;
+  followSegment.position.copy(midpoint);
+  followSegment.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    direction.normalize()
+  );
+  followSegment.scale.set(1, distance, 1);
+}
+
 export function buildNavigationPathGroup({
   destinationKey,
+  followSourcePoint,
   markNavigating = true,
   navigationPoints,
   settings,
   waypoints,
 }: {
   destinationKey: NavigationPointKey;
+  followSourcePoint?: THREE.Vector3;
   markNavigating?: boolean;
   navigationPoints: NavigationPointDefinitionMap;
   settings: RouteVisualizationSettings;
@@ -98,6 +179,19 @@ export function buildNavigationPathGroup({
   );
   const upVector = new THREE.Vector3(0, 1, 0);
   const pathGroup = new THREE.Group();
+
+  if (markNavigating) {
+    const followSegment = createFollowSegment(settings.tubeRadius * 0.34);
+    pathGroup.userData.followAnchor = surfaceWaypoints[0].clone();
+    pathGroup.userData.followSegment = followSegment;
+    pathGroup.add(followSegment);
+
+    if (followSourcePoint) {
+      updateNavigationFollowSegment(pathGroup, followSourcePoint);
+    } else {
+      followSegment.visible = false;
+    }
+  }
 
   const routeCurve = createRouteCurve(surfaceWaypoints);
   const coreGeometry = new THREE.TubeGeometry(

@@ -24,6 +24,7 @@ export type {
 export {
   buildNavigationPathGroup,
   DEFAULT_ROUTE_VISUAL_SETTINGS,
+  updateNavigationFollowSegment,
 } from "./navigationRoute";
 export type { RouteVisualizationSettings } from "./navigationRoute";
 

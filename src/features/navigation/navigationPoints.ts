@@ -27,13 +27,13 @@ export const NAVIGATION_POINTS: NavigationPointDefinitionMap = {
     label: "Pintu Masuk",
     hint: "Kembali ke area masuk utama",
     color: "#60A5FA",
-    position: { x: 0, y: 0, z: -2 },
+    position: { x: -0.05, y: -1.45, z: 0.25 },
   },
   toilet: {
-    label: "Toilet",
+    label: "Netra Dump",
     hint: "Arahkan perangkat dan ikuti jalur hijau",
     color: "#34D399",
-    position: { x: 5, y: 0, z: -10 },
+    position: { x: -6.25, y: -1.45, z: -1.85 },
   },
   kasir: {
     label: "Kasir",

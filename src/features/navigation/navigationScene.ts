@@ -1,10 +1,10 @@
 import * as THREE from "three";
+import type { NavigationPointLabelConfigMap } from "./navigationLayout";
+import { DEFAULT_POINT_LABEL_OFFSET } from "./navigationLayout";
 import type {
   NavigationPointDefinitionMap,
   NavigationPointKey,
 } from "./navigationPoints";
-import type { NavigationPointLabelConfigMap } from "./navigationLayout";
-import { DEFAULT_POINT_LABEL_OFFSET } from "./navigationLayout";
 
 export function disposeMaterial(
   material: THREE.Material | THREE.Material[] | undefined

@@ -41,6 +41,7 @@ import {
   getDefaultNavigationPointPositions,
   loadNavigationLayoutPayload,
   NAVIGATION_POINTS,
+  updateNavigationFollowSegment,
   type CustomNavigationPointMap,
   type NavigationLayoutPayload,
   type NavigationPointKey,
@@ -176,6 +177,7 @@ function App() {
   const pathfinderRef = useRef<Pathfinding>(new Pathfinding());
   const lastRouteDistanceRef = useRef<number | null>(null);
   const smoothedStartRef = useRef<THREE.Vector3 | null>(null);
+  const visualFollowStartRef = useRef<THREE.Vector3 | null>(null);
   const lastRouteStartRef = useRef<THREE.Vector3 | null>(null);
   const lastDestinationRef = useRef<NavigationPointKey | null>(null);
   const navMeshMaterialsRef = useRef<THREE.Material[]>([]);
@@ -189,7 +191,7 @@ function App() {
     setToastMessage(message);
   }, []);
 
-  const clearNavigationPath = useCallback(() => {
+  const removeNavigationPathGroup = useCallback(() => {
     const meshGroup = meshGroupRef.current;
     if (!meshGroup) return;
 
@@ -198,13 +200,17 @@ function App() {
       meshGroup.remove(pathGroupRef.current);
       pathGroupRef.current = null;
     }
+  }, []);
 
+  const clearNavigationPath = useCallback(() => {
+    removeNavigationPathGroup();
     lastRouteDistanceRef.current = null;
     smoothedStartRef.current = null;
+    visualFollowStartRef.current = null;
     lastRouteStartRef.current = null;
     lastDestinationRef.current = null;
     renderedRouteRef.current = [];
-  }, []);
+  }, [removeNavigationPathGroup]);
 
   const initializeNavigationContentSpace = useCallback(() => {
     const meshGroup = meshGroupRef.current;
@@ -325,6 +331,55 @@ function App() {
     [navigationPointKeys, navigationPointPositions, navmeshReady]
   );
 
+  const resolveStablePointOnNavMesh = useCallback(
+    (desiredPosition: THREE.Vector3) => {
+      if (!navmeshReady) {
+        return desiredPosition.clone();
+      }
+
+      const pathfinder = pathfinderRef.current;
+      const groupId = pathfinder.getGroup(ZONE_NAME, desiredPosition);
+
+      if (groupId == null) {
+        return desiredPosition.clone();
+      }
+
+      const containingNode = pathfinder.getClosestNode(
+        desiredPosition,
+        ZONE_NAME,
+        groupId,
+        true
+      );
+
+      if (containingNode) {
+        return desiredPosition.clone();
+      }
+
+      const nearestNode = pathfinder.getClosestNode(
+        desiredPosition,
+        ZONE_NAME,
+        groupId
+      );
+
+      if (!nearestNode) {
+        return desiredPosition.clone();
+      }
+
+      const clampedPoint = new THREE.Vector3();
+      const clampedNode = pathfinder.clampStep(
+        nearestNode.centroid,
+        desiredPosition,
+        nearestNode,
+        ZONE_NAME,
+        groupId,
+        clampedPoint
+      );
+
+      return clampedNode ? clampedPoint : nearestNode.centroid.clone();
+    },
+    [navmeshReady]
+  );
+
   const updateNavigationPointPosition = useCallback(
     (
       key: NavigationPointKey,
@@ -335,9 +390,7 @@ function App() {
       }
     ) => {
       const pointObject = navigationPointObjectsRef.current?.[key];
-      const currentPosition = pointObject?.position.clone() ??
-        getNavigationPointPosition(key);
-      const finalPosition = resolveNavMeshPosition(desiredPosition, currentPosition);
+      const finalPosition = resolveStablePointOnNavMesh(desiredPosition);
 
       if (pointObject) {
         pointObject.position.copy(finalPosition);
@@ -361,7 +414,7 @@ function App() {
 
       return finalPosition;
     },
-    [getNavigationPointPosition, navigationPoints, resolveNavMeshPosition, showToast]
+    [navigationPoints, resolveStablePointOnNavMesh, showToast]
   );
 
   const snapPointToNavMesh = useCallback(
@@ -1012,8 +1065,36 @@ function App() {
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     const pathGroup = pathGroupRef.current;
+    const meshGroup = meshGroupRef.current;
 
     if (!renderer || !scene || !camera) return;
+
+    if (pathGroup && meshGroup) {
+      const followAnchor = pathGroup.userData.followAnchor as
+        | THREE.Vector3
+        | undefined;
+
+      if (followAnchor) {
+        const cameraWorldPosition = new THREE.Vector3();
+        camera.getWorldPosition(cameraWorldPosition);
+
+        const rawFollowPoint = meshGroup.worldToLocal(cameraWorldPosition.clone());
+        const smoothedFollowPoint = visualFollowStartRef.current
+          ? visualFollowStartRef.current.lerp(rawFollowPoint, 0.22)
+          : rawFollowPoint.clone();
+
+        visualFollowStartRef.current = smoothedFollowPoint.clone();
+
+        updateNavigationFollowSegment(
+          pathGroup,
+          new THREE.Vector3(
+            smoothedFollowPoint.x,
+            followAnchor.y,
+            smoothedFollowPoint.z
+          )
+        );
+      }
+    }
 
     if (pathGroup) {
       const time = performance.now() * 0.001;
@@ -1444,6 +1525,7 @@ function App() {
 
           const mesh = gltf.scene;
           mesh.name = mapDetails._id;
+          mesh.visible = isEditorMode;
           mapMeshRef.current = mesh;
           meshGroup.add(mesh);
           controls.update();
@@ -1462,7 +1544,7 @@ function App() {
         }
       );
     }
-  }, [accessToken, mapDetails, showToast]);
+  }, [accessToken, isEditorMode, mapDetails, showToast]);
 
   const processPoseResult = useCallback(async () => {
     if (!poseResult) return;
@@ -1507,13 +1589,17 @@ function App() {
     meshGroup.visible = true;
     meshGroup.updateMatrix();
 
+    if (mapMeshRef.current) {
+      mapMeshRef.current.visible = isEditorMode;
+    }
+
     if (!scene.getObjectByName("axesHelper")) {
       axesHelper.name = "axesHelper";
       scene.add(axesHelper);
     }
 
     showToast("Pose result diterapkan ke scene.");
-  }, [loadMesh, poseResult, showToast]);
+  }, [isEditorMode, loadMesh, poseResult, showToast]);
 
   useEffect(() => {
     if (poseResult) processPoseResult();
@@ -1531,8 +1617,12 @@ function App() {
 
       const gizmo = meshGroupRef.current.getObjectByName("gizmo");
       if (gizmo) {
-        gizmo.visible = !isEditorMode && !!poseResult;
+        gizmo.visible = false;
       }
+    }
+
+    if (mapMeshRef.current) {
+      mapMeshRef.current.visible = isEditorMode;
     }
 
     if (navMeshRef.current) {
@@ -1540,6 +1630,13 @@ function App() {
         isEditorMode &&
         !activeCaptureBtn &&
         routeVisualizationSettings.showNavMesh;
+    }
+
+    if (sceneRef.current) {
+      const axes = sceneRef.current.getObjectByName("axesHelper");
+      if (axes) {
+        axes.visible = isEditorMode;
+      }
     }
   }, [
     activeCaptureBtn,
@@ -1557,6 +1654,49 @@ function App() {
   }, [routeVisualizationSettings.navMeshOpacity]);
 
   useEffect(() => {
+    if (!navmeshReady) return;
+
+    setNavigationPointPositions((current) => {
+      let hasChanges = false;
+      const nextPositions = { ...current };
+
+      navigationPointKeys.forEach((key) => {
+        const currentPosition = current[key];
+        if (!currentPosition) return;
+
+        const snappedPosition = resolveStablePointOnNavMesh(
+          new THREE.Vector3(
+            currentPosition.x,
+            currentPosition.y,
+            currentPosition.z
+          )
+        );
+
+        if (
+          snappedPosition.distanceTo(
+            new THREE.Vector3(
+              currentPosition.x,
+              currentPosition.y,
+              currentPosition.z
+            )
+          ) <= 0.02
+        ) {
+          return;
+        }
+
+        nextPositions[key] = {
+          x: Number(snappedPosition.x.toFixed(2)),
+          y: Number(snappedPosition.y.toFixed(2)),
+          z: Number(snappedPosition.z.toFixed(2)),
+        };
+        hasChanges = true;
+      });
+
+      return hasChanges ? nextPositions : current;
+    });
+  }, [navmeshReady, navigationPointKeys, resolveStablePointOnNavMesh]);
+
+  useEffect(() => {
     if (!toastMessage) return;
     const toastTimeout = setTimeout(() => {
       setToastMessage("");
@@ -1567,6 +1707,7 @@ function App() {
   const drawNavigationPath = useCallback(
     (
       waypoints: THREE.Vector3[],
+      followSourcePoint?: THREE.Vector3,
       forceRedraw = false,
       markNavigating = true
     ) => {
@@ -1577,6 +1718,7 @@ function App() {
 
       const routeBuildResult = buildNavigationPathGroup({
         destinationKey: selectedDestination,
+        followSourcePoint,
         markNavigating,
         navigationPoints,
         settings: routeVisualizationSettings,
@@ -1604,7 +1746,7 @@ function App() {
         return;
       }
 
-      clearNavigationPath();
+      removeNavigationPathGroup();
       renderedRouteRef.current = simplifiedWaypoints.map((point) => point.clone());
       pathGroupRef.current = pathGroup;
       meshGroup.add(pathGroup);
@@ -1613,8 +1755,8 @@ function App() {
       }
     },
     [
-      clearNavigationPath,
       navigationPoints,
+      removeNavigationPathGroup,
       routeVisualizationSettings,
       selectedDestination,
     ]
@@ -1654,9 +1796,8 @@ function App() {
       smoothedStart.clone(),
       lastRouteStartRef.current ?? smoothedStart.clone()
     );
-    const targetPosition = resolveNavMeshPosition(
-      getNavigationPointPosition(selectedDestination),
-      startPosition
+    const targetPosition = resolveStablePointOnNavMesh(
+      getNavigationPointPosition(selectedDestination)
     );
 
     const groupId = pathfinder.getGroup(ZONE_NAME, startPosition);
@@ -1687,7 +1828,11 @@ function App() {
       const routePoints = [startPosition.clone(), ...path];
       lastRouteStartRef.current = startPosition.clone();
       lastDestinationRef.current = selectedDestination;
-      drawNavigationPath(routePoints, force || destinationChanged);
+      drawNavigationPath(
+        routePoints,
+        new THREE.Vector3(smoothedStart.x, startPosition.y, smoothedStart.z),
+        force || destinationChanged
+      );
 
       if (!isNavigating || destinationChanged) {
         showToast(
@@ -1704,6 +1849,7 @@ function App() {
     navmeshReady,
     poseResult,
     resolveNavMeshPosition,
+    resolveStablePointOnNavMesh,
     routeVisualizationSettings.rerouteThreshold,
     selectedDestination,
     showToast,
@@ -1743,9 +1889,8 @@ function App() {
     const startPosition = resolveNavMeshPosition(
       getNavigationPointPosition(editorStartPoint)
     );
-    const targetPosition = resolveNavMeshPosition(
-      getNavigationPointPosition(selectedDestination),
-      startPosition
+    const targetPosition = resolveStablePointOnNavMesh(
+      getNavigationPointPosition(selectedDestination)
     );
 
     const groupId = pathfinder.getGroup(ZONE_NAME, startPosition);
@@ -1766,7 +1911,7 @@ function App() {
       return;
     }
 
-    drawNavigationPath([startPosition.clone(), ...path], true, false);
+    drawNavigationPath([startPosition.clone(), ...path], undefined, true, false);
   }, [
     activeCaptureBtn,
     clearNavigationPath,
@@ -1777,6 +1922,7 @@ function App() {
     navmeshReady,
     navigationPointPositions,
     resolveNavMeshPosition,
+    resolveStablePointOnNavMesh,
     routeVisualizationSettings.showEditorPreview,
     selectedDestination,
   ]);
@@ -1831,11 +1977,12 @@ function App() {
 
   return (
     <>
-      <div className="app-container">
+      <div className={`app-container${activeCaptureBtn ? " ar-active" : ""}`}>
         <div style={{ position: "relative" }}>
           <canvas
             ref={canvasRef}
-            style={{ display: activeCaptureBtn ? "none" : "block" }}
+            className={activeCaptureBtn ? "ar-canvas-active" : undefined}
+            style={{ display: "block" }}
           />
 
           {!activeCaptureBtn && isEditorMode && (
